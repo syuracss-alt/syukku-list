@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, EyeOff, ExternalLink, KeyRound, LayoutDashboard, Pencil, Plus, Save, Search, Trash2 } from 'lucide-react'
 import { supabase, hasSupabaseConfig } from './supabase'
-import { EMPTY_TASK, STATUS_META, STATUSES } from './constants'
+import { EMPTY_TASK, SETTLEMENT_PLATFORMS, STATUS_META, STATUSES, WORK_OPTIONS, getDesignerSettlement } from './constants'
 import { currency, formatDate, getMonthMatrix, isThisMonth, sameDate, toInputDate, toDate } from './date'
 import './styles.css'
 
@@ -73,7 +73,7 @@ function Scheduler() {
 
   const filteredTasks = useMemo(() => {
     return tasks.filter((task) => {
-      const text = `${task.client} ${task.option_name} ${task.extra_options} ${task.notes}`.toLowerCase()
+      const text = `${task.client} ${task.option_name} ${task.settlement_platform || ''} ${task.extra_options} ${task.notes}`.toLowerCase()
       const matchQuery = text.includes(query.toLowerCase())
       const matchStatus = statusFilter === '전체' || task.status === statusFilter
       return matchQuery && matchStatus
@@ -107,6 +107,7 @@ function Scheduler() {
       ...values,
       price: Number(values.price || 0),
       designer_fee: Number(values.designer_fee || 0),
+      settlement_platform: values.settlement_platform || '그 외',
       updated_at: new Date().toISOString()
     }
     if (editingTask?.id) await supabase.from('tasks').update(payload).eq('id', editingTask.id)
@@ -288,11 +289,12 @@ function TaskDetailModal({ task, isAdmin, onClose, onEdit, onDelete }) {
         </div>
         <div className="detailGrid">
           <DetailItem label="옵션" value={task.option_name || '-'} />
+          <DetailItem label="판매처" value={task.settlement_platform || '-'} />
           <DetailItem label="추가옵션" value={task.extra_options || '-'} />
           <DetailItem label="시작일" value={formatDate(task.start_date)} />
           <DetailItem label="마감일" value={formatDate(task.due_date)} />
           <DetailItem label="금액" value={currency(task.price)} />
-          <DetailItem label="디자이너 정산금액" value={currency(task.designer_fee)} />
+          <DetailItem label="디자이너 실 정산금액" value={currency(task.designer_fee)} />
         </div>
         {task.notes && <div className="detailNote"><span>비고</span><p>{task.notes}</p></div>}
         <div className="detailActions">
@@ -331,6 +333,7 @@ function TaskCard({ task, isAdmin, onEdit, onDelete, onQuickUpdate }) {
         </div>
         <div className="taskMeta">
           <span>옵션: {task.option_name || '-'}</span>
+          <span>판매처: {task.settlement_platform || '-'}</span>
           <span>추가옵션: {task.extra_options || '-'}</span>
           <span>시작: {formatDate(task.start_date)}</span>
           <span>마감: {formatDate(task.due_date)}</span>
@@ -354,10 +357,32 @@ function StatusBadge({ status }) {
 }
 
 function TaskModal({ task, onClose, onSave, busy }) {
-  const [values, setValues] = useState(task || EMPTY_TASK)
+  const [values, setValues] = useState(() => ({
+    ...EMPTY_TASK,
+    ...(task || {}),
+    settlement_platform: task?.settlement_platform || '그 외'
+  }))
+
+  const baseDesignerFee = Number(WORK_OPTIONS[values.option_name] || 0)
 
   function setValue(name, value) {
     setValues((prev) => ({ ...prev, [name]: value }))
+  }
+
+  function setOption(optionName) {
+    setValues((prev) => ({
+      ...prev,
+      option_name: optionName,
+      designer_fee: getDesignerSettlement(optionName, prev.settlement_platform || '그 외')
+    }))
+  }
+
+  function setPlatform(platform) {
+    setValues((prev) => ({
+      ...prev,
+      settlement_platform: platform,
+      designer_fee: getDesignerSettlement(prev.option_name, platform)
+    }))
   }
 
   function submit(event) {
@@ -371,13 +396,31 @@ function TaskModal({ task, onClose, onSave, busy }) {
         <div className="modalHeader"><h2>{task ? '작업 수정' : '작업 등록'}</h2><button type="button" onClick={onClose}>닫기</button></div>
         <div className="formGrid">
           <Field label="클라이언트"><input value={values.client || ''} onChange={(e) => setValue('client', e.target.value)} required /></Field>
-          <Field label="옵션"><input value={values.option_name || ''} onChange={(e) => setValue('option_name', e.target.value)} /></Field>
+          <Field label="옵션">
+            <select value={values.option_name || ''} onChange={(e) => setOption(e.target.value)}>
+              <option value="">옵션 선택</option>
+              {task?.option_name && !WORK_OPTIONS[task.option_name] && <option value={task.option_name}>{task.option_name} (기존값)</option>}
+              {Object.keys(WORK_OPTIONS).map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
+          </Field>
+          <Field label="판매처">
+            <select value={values.settlement_platform || '그 외'} onChange={(e) => setPlatform(e.target.value)}>
+              {SETTLEMENT_PLATFORMS.map((platform) => <option key={platform} value={platform}>{platform}</option>)}
+            </select>
+          </Field>
           <Field label="추가옵션"><input value={values.extra_options || ''} onChange={(e) => setValue('extra_options', e.target.value)} /></Field>
           <Field label="작업 상태"><select value={values.status || '입금 대기'} onChange={(e) => setValue('status', e.target.value)}>{STATUSES.map((status) => <option key={status}>{status}</option>)}</select></Field>
           <Field label="시작일"><input type="date" value={values.start_date || ''} onChange={(e) => setValue('start_date', e.target.value)} /></Field>
           <Field label="마감일"><input type="date" value={values.due_date || ''} onChange={(e) => setValue('due_date', e.target.value)} /></Field>
-          <Field label="금액"><input type="number" value={values.price || ''} onChange={(e) => setValue('price', e.target.value)} min="0" /></Field>
-          <Field label="디자이너 정산금액"><input type="number" value={values.designer_fee || ''} onChange={(e) => setValue('designer_fee', e.target.value)} min="0" /></Field>
+          <Field label="총 결제 금액"><input type="number" value={values.price || ''} onChange={(e) => setValue('price', e.target.value)} min="0" /></Field>
+          <Field label="디자이너 실 정산금액">
+            <input type="number" value={values.designer_fee || ''} onChange={(e) => setValue('designer_fee', e.target.value)} min="0" />
+            <small className="fieldHint">
+              {baseDesignerFee
+                ? `기준 ${currency(baseDesignerFee)} · ${values.settlement_platform || '그 외'} 공제 자동 반영`
+                : '옵션과 판매처를 고르면 자동으로 계산돼요. 필요하면 직접 수정할 수 있어요.'}
+            </small>
+          </Field>
           <Field label="자료 링크"><input value={values.material_url || ''} onChange={(e) => setValue('material_url', e.target.value)} placeholder="https://drive.google.com/..." /></Field>
           <label className="formCheck"><input type="checkbox" checked={Boolean(values.designer_paid)} onChange={(e) => setValue('designer_paid', e.target.checked)} />디자이너 정산 완료</label>
           <Field label="비고" wide><textarea value={values.notes || ''} onChange={(e) => setValue('notes', e.target.value)} rows="4" /></Field>

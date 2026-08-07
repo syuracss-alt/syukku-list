@@ -1015,3 +1015,13 @@ a {
 .completedTaskMini .taskMiniInfo > div span {
   color: #6f879e;
 }
+
+
+.fieldHint {
+  display: block;
+  margin-top: 7px;
+  color: #71879c;
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 650;
+}
