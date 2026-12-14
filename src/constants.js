@@ -8,21 +8,23 @@ export const WORK_OPTIONS = {
 
 export const SETTLEMENT_PLATFORMS = ['아트머그', '크레페', '그 외']
 
-export function getDesignerSettlement(optionName, platform) {
+export const DESIGNER_SHARE = 28
+export const PLATFORM_PAYOUT = { 아트머그: 89, 크레페: 90, '그 외': 100 }
+
+// 총 결제액이 있으면 28% 분배, 없으면 기존 옵션별 기준액.
+// 판매처 수수료만 차감한 뒤 100원 단위 올림 (아트머그 원천세 제외).
+export function getDesignerSettlement(optionName, platform, price = '', mode = 'ratio') {
+  const payout = PLATFORM_PAYOUT[platform] ?? 100
+  const hasPrice = price !== '' && price != null && Number.isFinite(Number(price)) && Number(price) > 0
+  if (mode === 'ratio' && hasPrice) {
+    return Math.ceil(Number(price) * DESIGNER_SHARE * payout / 1000000) * 100
+  }
   const baseFee = Number(WORK_OPTIONS[optionName] || 0)
-  if (!baseFee) return 0
+  return Math.ceil(baseFee * payout / 10000) * 100
+}
 
-  if (platform === '아트머그') {
-    // 아트머그: 수수료 11% 차감 후, 남은 금액에서 원천징수 3.3%
-    return Math.round(baseFee * 0.89 * 0.967)
-  }
-
-  if (platform === '크레페') {
-    // 크레페: 수수료 10% 차감
-    return Math.round(baseFee * 0.9)
-  }
-
-  return baseFee
+export function getUnpaidDesignerTasks(tasks) {
+  return tasks.filter((task) => !task.designer_paid)
 }
 
 export const STATUS_META = {
@@ -41,11 +43,9 @@ export const EMPTY_TASK = {
   settlement_platform: '그 외',
   extra_options: '',
   status: '입금 대기',
-  start_date: '',
   due_date: '',
   price: '',
   designer_fee: '',
   designer_paid: false,
-  notes: '',
-  material_url: ''
+  notes: ''
 }

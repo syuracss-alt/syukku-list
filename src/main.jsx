@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, EyeOff, ExternalLink, KeyRound, LayoutDashboard, Pencil, Plus, Save, Search, Trash2 } from 'lucide-react'
+import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, EyeOff, KeyRound, LayoutDashboard, Pencil, Plus, Save, Search, Trash2 } from 'lucide-react'
 import { supabase, hasSupabaseConfig } from './supabase'
-import { EMPTY_TASK, SETTLEMENT_PLATFORMS, STATUS_META, STATUSES, WORK_OPTIONS, getDesignerSettlement } from './constants'
-import { currency, formatDate, getMonthMatrix, isThisMonth, sameDate, toInputDate, toDate } from './date'
+import { EMPTY_TASK, SETTLEMENT_PLATFORMS, STATUS_META, STATUSES, WORK_OPTIONS, DESIGNER_SHARE, PLATFORM_PAYOUT, getDesignerSettlement, getUnpaidDesignerTasks } from './constants'
+import { currency, formatDate, getMonthMatrix, isThisMonth, sameDate, toInputDate } from './date'
 import './styles.css'
 
 function App() {
@@ -40,6 +40,8 @@ function Scheduler() {
   const [formOpen, setFormOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [detailTask, setDetailTask] = useState(null)
+  const [unpaidOpen, setUnpaidOpen] = useState(false)
+  const [loadError, setLoadError] = useState('')
 
   function toggleAdmin() {
     if (isAdmin) {
@@ -61,8 +63,19 @@ function Scheduler() {
   }
 
   async function loadTasks() {
-    const { data } = await supabase.from('tasks').select('*').order('due_date', { ascending: true })
-    setTasks(data || [])
+    // Supabase 기본 조회 제한을 넘어도 모든 기간의 작업을 포함.
+    const all = []
+    const pageSize = 500
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase.from('tasks').select('*')
+        .order('due_date', { ascending: true, nullsFirst: false }).order('id', { ascending: true })
+        .range(offset, offset + pageSize - 1)
+      if (error) { setLoadError(error.message); return }
+      all.push(...(data || []))
+      if (!data || data.length < pageSize) break
+    }
+    setTasks(all)
+    setLoadError('')
   }
 
   useEffect(() => {
@@ -86,7 +99,8 @@ function Scheduler() {
   useEffect(() => {
     localStorage.setItem('syukku-hide-completed-calendar', hideCompletedInCalendar ? '1' : '0')
   }, [hideCompletedInCalendar])
-  const unpaidDesignerTotal = useMemo(() => tasks.filter((task) => !task.designer_paid && task.designer_fee).reduce((sum, task) => sum + Number(task.designer_fee || 0), 0), [tasks])
+  const unpaidDesignerTasks = useMemo(() => getUnpaidDesignerTasks(tasks), [tasks])
+  const unpaidDesignerTotal = useMemo(() => unpaidDesignerTasks.reduce((sum, task) => sum + Number(task.designer_fee || 0), 0), [unpaidDesignerTasks])
   const waitingCount = useMemo(() => tasks.filter((task) => task.status === '입금 대기').length, [tasks])
   const confirmCount = useMemo(() => tasks.filter((task) => ['디자인 컨펌', '이식 컨펌'].includes(task.status)).length, [tasks])
 
@@ -103,15 +117,28 @@ function Scheduler() {
   async function saveTask(values) {
     if (!isAdmin) return
     setBusy(true)
+    // 명시적인 저장 필드만 전송: 기존 시작일, 자료 링크 및 생성 정보 보존.
     const payload = {
-      ...values,
+      client: values.client,
+      option_name: values.option_name,
+      settlement_platform: values.settlement_platform || '그 외',
+      extra_options: values.extra_options,
+      status: values.status,
+      due_date: values.due_date || null,
       price: Number(values.price || 0),
       designer_fee: Number(values.designer_fee || 0),
-      settlement_platform: values.settlement_platform || '그 외',
+      designer_paid: Boolean(values.designer_paid),
+      notes: values.notes,
       updated_at: new Date().toISOString()
     }
-    if (editingTask?.id) await supabase.from('tasks').update(payload).eq('id', editingTask.id)
-    else await supabase.from('tasks').insert(payload)
+    const { error } = editingTask?.id
+      ? await supabase.from('tasks').update(payload).eq('id', editingTask.id)
+      : await supabase.from('tasks').insert(payload)
+    if (error) {
+      window.alert(`저장에 실패했어요: ${error.message}`)
+      setBusy(false)
+      return
+    }
     setFormOpen(false)
     setEditingTask(null)
     await loadTasks()
@@ -135,8 +162,10 @@ function Scheduler() {
 
   async function quickUpdate(task, patch) {
     if (!isAdmin) return
-    await supabase.from('tasks').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', task.id)
+    const { error } = await supabase.from('tasks').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', task.id)
+    if (error) { window.alert(`수정에 실패했어요: ${error.message}`); return false }
     await loadTasks()
+    return true
   }
 
   return (
@@ -157,9 +186,10 @@ function Scheduler() {
         <SummaryCard title="입금 대기" value={`${waitingCount}건`} />
         <SummaryCard title="컨펌 대기" value={`${confirmCount}건`} />
         <SummaryCard title="이번 달 일정" value={`${activeMonthTasks.length}건`} />
-        <SummaryCard title="디자이너 미정산" value={currency(unpaidDesignerTotal)} />
+        <SummaryCard title="디자이너 미정산" value={currency(unpaidDesignerTotal)} hint={`전체 기간 ${unpaidDesignerTasks.length}건 · 목록 보기`} onClick={() => setUnpaidOpen(true)} />
       </section>
 
+      {loadError && <p className="loadError" role="alert">작업 목록을 불러오지 못했어요. {loadError} <button onClick={loadTasks}>다시 불러오기</button></p>}
       <section className="toolbar">
         <div className="searchBox"><Search size={18} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="클라이언트, 옵션, 비고 검색" /></div>
         <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
@@ -173,14 +203,47 @@ function Scheduler() {
         <MonthPanel activeTasks={activeMonthTasks} completedTasks={completedMonthTasks} month={month} onDetail={setDetailTask} />
       </main>
 
+      {unpaidOpen && !formOpen && !detailTask && <UnpaidModal tasks={unpaidDesignerTasks} total={unpaidDesignerTotal} isAdmin={isAdmin} onClose={() => setUnpaidOpen(false)} onDetail={setDetailTask} onQuickUpdate={quickUpdate} />}
       {detailTask && <TaskDetailModal task={detailTask} isAdmin={isAdmin} onClose={() => setDetailTask(null)} onEdit={(task) => { setDetailTask(null); openEditTask(task) }} onDelete={async (task) => { const deleted = await deleteTask(task); if (deleted) setDetailTask(null) }} />}
       {formOpen && <TaskModal task={editingTask} onClose={() => setFormOpen(false)} onSave={saveTask} busy={busy} />}
     </PageShell>
   )
 }
 
-function SummaryCard({ title, value }) {
-  return <div className="summaryCard"><span>{title}</span><strong>{value}</strong></div>
+function SummaryCard({ title, value, hint, onClick }) {
+  const contents = <><span>{title}</span><strong>{value}</strong>{hint && <small>{hint} <ChevronRight size={14} /></small>}</>
+  return onClick
+    ? <button type="button" className="summaryCard summaryAction" onClick={onClick}>{contents}</button>
+    : <div className="summaryCard">{contents}</div>
+}
+
+function UnpaidModal({ tasks, total, isAdmin, onClose, onDetail, onQuickUpdate }) {
+  const [pending, setPending] = useState(null)
+  async function markPaid(task) {
+    if (pending || !window.confirm(`${task.client} · ${currency(task.designer_fee)}\n디자이너 정산을 완료 처리할까요?`)) return
+    setPending(task.id)
+    try { await onQuickUpdate(task, { designer_paid: true }) }
+    finally { setPending(null) }
+  }
+  return (
+    <div className="modalBackdrop" onMouseDown={onClose}>
+      <section className="modal unpaidModal" role="dialog" aria-modal="true" aria-label="전체 기간 디자이너 미정산" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="modalHeader"><h2>디자이너 미정산</h2><button type="button" onClick={onClose}>닫기</button></div>
+        <div className="unpaidOverview"><div><span>전체 기간 · {tasks.length}건</span><strong>{currency(total)}</strong></div><p>날짜와 작업 상태에 관계없이 정산 미완료인 작업을 모두 표시해요. 입금 대기 건도 포함돼요.</p></div>
+        <div className="unpaidList">
+          {!tasks.length && <div className="empty">미정산 작업이 없어요.</div>}
+          {tasks.map(task => <article className="unpaidRow" key={task.id}>
+            <button className="unpaidInfo" type="button" onClick={() => onDetail(task)}>
+              <div className="unpaidName"><strong>{task.client || '클라이언트 미입력'}</strong><StatusBadge status={task.status} /></div>
+              <small>{task.due_date || '마감일 미정'} · {task.option_name || '옵션 미정'} · {task.settlement_platform || '그 외'}</small>
+            </button>
+            <div className="unpaidAmount"><strong>{currency(task.designer_fee)}</strong>{!Number(task.designer_fee) && <small>금액 확인 필요</small>}</div>
+            {isAdmin && <button type="button" className="settleButton" disabled={Boolean(pending)} onClick={() => markPaid(task)}><CheckCircle2 size={16} />정산 완료</button>}
+          </article>)}
+        </div>
+      </section>
+    </div>
+  )
 }
 
 function CalendarPanel({ month, setMonth, selectedDate, setSelectedDate, tasks, hideCompleted, setHideCompleted }) {
@@ -189,8 +252,7 @@ function CalendarPanel({ month, setMonth, selectedDate, setSelectedDate, tasks, 
   const today = new Date()
 
   function moveMonth(delta) {
-    const next = new Date(month)
-    next.setMonth(month.getMonth() + delta)
+    const next = new Date(month.getFullYear(), month.getMonth() + delta, 1)
     setMonth(next)
   }
 
@@ -271,7 +333,6 @@ function TaskMini({ task, onClick, completed = false }) {
       </button>
       <div className="taskMiniActions">
         <button className="miniDetailButton" onClick={onClick}>상세 보기</button>
-        {task.material_url && <a className="miniMaterialLink" href={task.material_url} target="_blank" rel="noreferrer">자료 확인 <ExternalLink size={13} /></a>}
       </div>
     </article>
   )
@@ -291,14 +352,12 @@ function TaskDetailModal({ task, isAdmin, onClose, onEdit, onDelete }) {
           <DetailItem label="옵션" value={task.option_name || '-'} />
           <DetailItem label="판매처" value={task.settlement_platform || '-'} />
           <DetailItem label="추가옵션" value={task.extra_options || '-'} />
-          <DetailItem label="시작일" value={formatDate(task.start_date)} />
           <DetailItem label="마감일" value={formatDate(task.due_date)} />
           <DetailItem label="금액" value={currency(task.price)} />
           <DetailItem label="디자이너 실 정산금액" value={currency(task.designer_fee)} />
         </div>
         {task.notes && <div className="detailNote"><span>비고</span><p>{task.notes}</p></div>}
         <div className="detailActions">
-          {task.material_url && <a className="materialLink big" href={task.material_url} target="_blank" rel="noreferrer">자료 확인 <ExternalLink size={16} /></a>}
           {isAdmin && <button type="button" onClick={() => onEdit(task)}><Pencil size={16} />수정하기</button>}
           {isAdmin && <button type="button" className="dangerButton" onClick={() => onDelete(task)}><Trash2 size={16} />삭제하기</button>}
         </div>
@@ -335,7 +394,6 @@ function TaskCard({ task, isAdmin, onEdit, onDelete, onQuickUpdate }) {
           <span>옵션: {task.option_name || '-'}</span>
           <span>판매처: {task.settlement_platform || '-'}</span>
           <span>추가옵션: {task.extra_options || '-'}</span>
-          <span>시작: {formatDate(task.start_date)}</span>
           <span>마감: {formatDate(task.due_date)}</span>
         </div>
         <div className="taskMoney">
@@ -344,7 +402,6 @@ function TaskCard({ task, isAdmin, onEdit, onDelete, onQuickUpdate }) {
           <span className={task.designer_paid ? 'paidText' : 'unpaidText'}>{task.designer_paid ? '정산 완료' : '정산 미완료'}</span>
         </div>
         {task.notes && <p>{task.notes}</p>}
-        {task.material_url && <a className="materialLink" href={task.material_url} target="_blank" rel="noreferrer">자료 링크 열기 <ExternalLink size={14} /></a>}
       </div>
       {isAdmin && <div className="taskActions"><select value={task.status} onChange={(e) => onQuickUpdate(task, { status: e.target.value })}>{STATUSES.map((status) => <option key={status}>{status}</option>)}</select><label className="checkLine"><input type="checkbox" checked={task.designer_paid} onChange={(e) => onQuickUpdate(task, { designer_paid: e.target.checked })} />정산 완료</label><button onClick={() => onEdit(task)}><Pencil size={16} /></button><button className="danger" onClick={() => onDelete(task)}><Trash2 size={16} /></button></div>}
     </article>
@@ -363,26 +420,36 @@ function TaskModal({ task, onClose, onSave, busy }) {
     settlement_platform: task?.settlement_platform || '그 외'
   }))
 
+  // 기존 저장액은 최초 진입 시 유지. 신규 작업은 자동 계산.
+  const [feeMode, setFeeMode] = useState(task ? 'stored' : 'ratio')
   const baseDesignerFee = Number(WORK_OPTIONS[values.option_name] || 0)
+  const automaticMode = feeMode === 'ratio' || feeMode === 'fixed'
+  const payout = PLATFORM_PAYOUT[values.settlement_platform] ?? 100
 
   function setValue(name, value) {
     setValues((prev) => ({ ...prev, [name]: value }))
   }
 
-  function setOption(optionName) {
-    setValues((prev) => ({
-      ...prev,
-      option_name: optionName,
-      designer_fee: getDesignerSettlement(optionName, prev.settlement_platform || '그 외')
-    }))
+  function updatePricing(name, value) {
+    // 기존 완료 건은 금액을 자동으로 변경하지 않음. 직접 선택 시에만 재계산.
+    const nextMode = feeMode === 'stored' && !values.designer_paid ? 'ratio' : feeMode
+    if (nextMode !== feeMode) setFeeMode(nextMode)
+    setValues((prev) => {
+      const next = { ...prev, [name]: value }
+      if (!prev.designer_paid && (nextMode === 'ratio' || nextMode === 'fixed')) {
+        next.designer_fee = getDesignerSettlement(next.option_name, next.settlement_platform, next.price, nextMode)
+      }
+      return next
+    })
   }
 
-  function setPlatform(platform) {
-    setValues((prev) => ({
-      ...prev,
-      settlement_platform: platform,
-      designer_fee: getDesignerSettlement(prev.option_name, platform)
-    }))
+  function changeFeeMode(mode) {
+    setFeeMode(mode)
+    if (mode === 'stored') {
+      setValue('designer_fee', task?.designer_fee ?? '')
+    } else if (mode === 'ratio' || mode === 'fixed') {
+      setValues(prev => ({ ...prev, designer_fee: getDesignerSettlement(prev.option_name, prev.settlement_platform, prev.price, mode) }))
+    }
   }
 
   function submit(event) {
@@ -397,31 +464,37 @@ function TaskModal({ task, onClose, onSave, busy }) {
         <div className="formGrid">
           <Field label="클라이언트"><input value={values.client || ''} onChange={(e) => setValue('client', e.target.value)} required /></Field>
           <Field label="옵션">
-            <select value={values.option_name || ''} onChange={(e) => setOption(e.target.value)}>
+            <select value={values.option_name || ''} onChange={(e) => updatePricing('option_name', e.target.value)}>
               <option value="">옵션 선택</option>
               {task?.option_name && !WORK_OPTIONS[task.option_name] && <option value={task.option_name}>{task.option_name} (기존값)</option>}
               {Object.keys(WORK_OPTIONS).map((option) => <option key={option} value={option}>{option}</option>)}
             </select>
           </Field>
           <Field label="판매처">
-            <select value={values.settlement_platform || '그 외'} onChange={(e) => setPlatform(e.target.value)}>
+            <select value={values.settlement_platform || '그 외'} onChange={(e) => updatePricing('settlement_platform', e.target.value)}>
               {SETTLEMENT_PLATFORMS.map((platform) => <option key={platform} value={platform}>{platform}</option>)}
             </select>
           </Field>
           <Field label="추가옵션"><input value={values.extra_options || ''} onChange={(e) => setValue('extra_options', e.target.value)} /></Field>
           <Field label="작업 상태"><select value={values.status || '입금 대기'} onChange={(e) => setValue('status', e.target.value)}>{STATUSES.map((status) => <option key={status}>{status}</option>)}</select></Field>
-          <Field label="시작일"><input type="date" value={values.start_date || ''} onChange={(e) => setValue('start_date', e.target.value)} /></Field>
           <Field label="마감일"><input type="date" value={values.due_date || ''} onChange={(e) => setValue('due_date', e.target.value)} /></Field>
-          <Field label="총 결제 금액"><input type="number" value={values.price || ''} onChange={(e) => setValue('price', e.target.value)} min="0" /></Field>
+          <Field label="총 결제 금액"><input type="number" value={values.price || ''} onChange={(e) => updatePricing('price', e.target.value)} min="0" /></Field>
+          <Field label="정산 계산 방식">
+            <select value={feeMode} onChange={(e) => changeFeeMode(e.target.value)}>
+              {task && <option value="stored">기존 저장액 유지</option>}
+              <option value="ratio">총 결제 금액의 {DESIGNER_SHARE}% 자동 계산</option>
+              <option value="fixed">옵션별 기본 정산액 자동 계산</option>
+              <option value="manual">직접 입력</option>
+            </select>
+          </Field>
           <Field label="디자이너 실 정산금액">
-            <input type="number" value={values.designer_fee || ''} onChange={(e) => setValue('designer_fee', e.target.value)} min="0" />
+            <input type="number" value={values.designer_fee ?? ''} onChange={(e) => { setFeeMode('manual'); setValue('designer_fee', e.target.value) }} min="0" step="1" />
             <small className="fieldHint">
-              {baseDesignerFee
-                ? `기준 ${currency(baseDesignerFee)} · ${values.settlement_platform || '그 외'} 공제 자동 반영`
-                : '옵션과 판매처를 고르면 자동으로 계산돼요. 필요하면 직접 수정할 수 있어요.'}
+              {automaticMode
+                ? `${feeMode === 'ratio' && Number(values.price) > 0 ? `총액 × ${DESIGNER_SHARE}%` : `옵션 기준 ${currency(baseDesignerFee)}`} · ${payout === 100 ? '수수료 없음' : `판매처 수수료 ${100 - payout}% 차감`} · 100원 단위 올림${values.designer_paid ? ' (정산 완료 건: 자동 갱신 중지)' : ''}`
+                : feeMode === 'stored' ? '저장된 정산액을 유지해요. 미정산 건의 총액·옵션·판매처를 변경하면 자동 계산돼요.' : '입력한 금액을 그대로 저장해요.'}
             </small>
           </Field>
-          <Field label="자료 링크"><input value={values.material_url || ''} onChange={(e) => setValue('material_url', e.target.value)} placeholder="https://drive.google.com/..." /></Field>
           <label className="formCheck"><input type="checkbox" checked={Boolean(values.designer_paid)} onChange={(e) => setValue('designer_paid', e.target.checked)} />디자이너 정산 완료</label>
           <Field label="비고" wide><textarea value={values.notes || ''} onChange={(e) => setValue('notes', e.target.value)} rows="4" /></Field>
         </div>
